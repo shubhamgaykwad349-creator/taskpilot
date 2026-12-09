@@ -5,4 +5,5 @@ __pycache__/
 outputs/
 tests/
 *.mp4
+server.py
 .git/

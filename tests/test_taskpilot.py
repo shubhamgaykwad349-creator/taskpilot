@@ -1,14 +1,57 @@
-"""Unit and API integration tests for TaskPilot."""
+"""Unit and ASGI integration tests for TaskPilot (framework-free)."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import unittest
+from typing import Any
+from unittest.mock import patch
 
-from fastapi.testclient import TestClient
-
-from backend.main import app
+from api.demos import app as demos_app
+from api.health import app as health_app
+from api.stream import app as stream_app
+from backend.config import Settings
 from backend.tools import execute_tool
+from server import app as local_app
+
+
+async def _call_asgi(
+    asgi_app: Any,
+    method: str,
+    path: str,
+    body: dict[str, Any] | None = None,
+) -> tuple[int, dict[str, str], str]:
+    raw_body = json.dumps(body).encode("utf-8") if body is not None else b""
+    sent_body = False
+    status_code = 500
+    resp_headers: dict[str, str] = {}
+    chunks: list[bytes] = []
+
+    async def receive() -> dict[str, Any]:
+        nonlocal sent_body
+        if not sent_body:
+            sent_body = True
+            return {"type": "http.request", "body": raw_body, "more_body": False}
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict[str, Any]) -> None:
+        nonlocal status_code, resp_headers
+        if message["type"] == "http.response.start":
+            status_code = int(message["status"])
+            resp_headers = {k.decode().lower(): v.decode() for k, v in message.get("headers", [])}
+        elif message["type"] == "http.response.body":
+            chunks.append(message.get("body", b""))
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "method": method,
+        "path": path,
+        "headers": [(b"content-type", b"application/json")],
+    }
+    await asgi_app(scope, receive, send)
+    return status_code, resp_headers, b"".join(chunks).decode("utf-8")
 
 
 class TestTools(unittest.TestCase):
@@ -75,84 +118,58 @@ class TestTools(unittest.TestCase):
         )
         self.assertTrue(cal["ok"])
         self.assertTrue(cal["data"]["filename"].endswith(".ics"))
+        self.assertIn("BEGIN:VCALENDAR", cal["data"]["file_content"])
 
 
-class TestAPIAndSSE(unittest.TestCase):
-    def setUp(self) -> None:
-        self.client = TestClient(app)
+class TestVercelASGIAndSSE(unittest.TestCase):
+    def test_health_demos_and_static_public(self) -> None:
+        code, _, body = asyncio.run(_call_asgi(health_app, "GET", "/api/health"))
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(body)["status"], "ok")
 
-    def test_health_and_demos(self) -> None:
-        health = self.client.get("/api/health")
-        self.assertEqual(health.status_code, 200)
-        self.assertEqual(health.json()["status"], "ok")
+        code, _, demos_body = asyncio.run(_call_asgi(demos_app, "GET", "/api/demos"))
+        self.assertEqual(code, 200)
+        self.assertEqual(len(json.loads(demos_body)["demos"]), 3)
 
-        demos = self.client.get("/api/demos")
-        self.assertEqual(demos.status_code, 200)
-        self.assertEqual(len(demos.json()["demos"]), 3)
+        code, _, index_body = asyncio.run(_call_asgi(local_app, "GET", "/"))
+        self.assertEqual(code, 200)
+        self.assertIn("TaskPilot", index_body)
+        self.assertIn('href="/styles.css"', index_body)
+        self.assertIn('src="/app.js"', index_body)
 
     def test_missing_api_key_returns_clean_sse_error(self) -> None:
-        from unittest.mock import patch
-        from backend.config import Settings
-
         with patch.object(Settings, "gemini_api_key", new=""):
-            run_res = self.client.post(
-                "/api/runs",
-                json={"goal": "Plan a Goa trip under 15000", "demo_mode": False},
+            code, _, body = asyncio.run(
+                _call_asgi(
+                    stream_app,
+                    "POST",
+                    "/api/stream",
+                    {"goal": "Plan a Goa trip under 15000", "demo_mode": False},
+                )
             )
-            self.assertEqual(run_res.status_code, 200)
-            stream_url = run_res.json()["stream_url"]
-            with self.client.stream("GET", stream_url) as resp:
-                body = "".join(resp.iter_text())
+        self.assertEqual(code, 200)
         self.assertIn("event: error", body)
         self.assertIn("MISSING_API_KEY", body)
 
-    def test_demo_goa_end_to_end_sse_and_download(self) -> None:
-        demos = self.client.get("/api/demos").json()["demos"]
-        goa_goal = demos[0]["goal"]
-        run_res = self.client.post(
-            "/api/runs",
-            json={"goal": goa_goal, "demo_mode": True, "max_steps": 10},
+    def test_demo_goa_end_to_end_sse_stream(self) -> None:
+        _, _, demos_body = asyncio.run(_call_asgi(demos_app, "GET", "/api/demos"))
+        goa_goal = json.loads(demos_body)["demos"][0]["goal"]
+
+        code, headers, raw_sse = asyncio.run(
+            _call_asgi(
+                stream_app,
+                "POST",
+                "/api/stream",
+                {"goal": goa_goal, "demo_mode": True, "max_steps": 10},
+            )
         )
-        self.assertEqual(run_res.status_code, 200)
-        stream_url = run_res.json()["stream_url"]
-
-        with self.client.stream("GET", stream_url) as resp:
-            raw_sse = "".join(resp.iter_text())
-
+        self.assertEqual(code, 200)
+        self.assertIn("text/event-stream", headers["content-type"])
         self.assertIn("event: plan", raw_sse)
         self.assertIn("event: adaptation", raw_sse)
         self.assertIn("event: critic", raw_sse)
         self.assertIn("event: deliverable", raw_sse)
-        self.assertIn("event: done", raw_sse)
-
-        # Extract download_url from deliverable event
-        download_url = None
-        for block in raw_sse.split("\n\n"):
-            if "event: deliverable" in block:
-                for line in block.splitlines():
-                    if line.startswith("data: "):
-                        download_url = json.loads(line[6:])["download_url"]
-        self.assertIsNotNone(download_url)
-        dl_res = self.client.get(download_url)
-        self.assertEqual(dl_res.status_code, 200)
-        self.assertIn("Goa", dl_res.text)
-
-    def test_stateless_post_stream_endpoint_and_vercel_entrypoint(self) -> None:
-        from pathlib import Path
-
-        pyproject = Path(__file__).resolve().parent.parent / "pyproject.toml"
-        self.assertIn('entrypoint = "backend.main:app"', pyproject.read_text(encoding="utf-8"))
-        demos = self.client.get("/api/demos").json()["demos"]
-        with self.client.stream(
-            "POST",
-            "/api/stream",
-            json={"goal": demos[0]["goal"], "demo_mode": True, "max_steps": 10},
-        ) as resp:
-            self.assertEqual(resp.status_code, 200)
-            raw_sse = "".join(resp.iter_text())
-        self.assertIn("event: plan", raw_sse)
-        self.assertIn("event: adaptation", raw_sse)
-        self.assertIn("event: critic", raw_sse)
+        self.assertIn("event: draft", raw_sse)
         self.assertIn("event: done", raw_sse)
 
 

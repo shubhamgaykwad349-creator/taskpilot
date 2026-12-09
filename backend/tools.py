@@ -170,12 +170,10 @@ def web_search(query: str, max_results: int = 5) -> dict[str, Any]:
         return {"ok": False, "tool": "web_search", "error": "Query cannot be empty."}
     max_results = max(1, min(int(max_results or 5), 8))
 
-    # Try pure-Python DuckDuckGo HTML first (works even when native DLLs like primp are blocked),
-    # then ddgs, then Wikipedia API.
+    # Pure-Python httpx web search (DuckDuckGo HTML + Wikipedia API fallback)
     errors: list[str] = []
     for provider_name, fn in (
         ("duckduckgo-http", lambda: _httpx_ddg_html_search(query, max_results)),
-        ("ddgs", lambda: _run_with_timeout(lambda: _ddgs_query(query, max_results), 6.0)),
         ("wikipedia", lambda: _httpx_wikipedia_search(query, max_results)),
     ):
         try:
