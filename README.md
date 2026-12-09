@@ -90,7 +90,7 @@ python -m unittest discover -s tests -v
 
 ## Deploy to Vercel (GitHub → Vercel)
 
-TaskPilot is configured for **single-repo, zero-config Vercel deployment** via `main.py` and `vercel.json`:
+TaskPilot is configured for **single-repo Vercel deployment** via `pyproject.toml` (`entrypoint = "backend.main:app"`) and `vercel.json`:
 
 1. Push the repository to GitHub (`.gitignore` excludes `.env`, `.venv`, and `outputs/`).
 2. In Vercel, click **Add New Project** → import your GitHub repository (leave Framework Preset / Root Directory as defaults).

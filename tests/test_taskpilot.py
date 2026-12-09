@@ -138,9 +138,10 @@ class TestAPIAndSSE(unittest.TestCase):
         self.assertIn("Goa", dl_res.text)
 
     def test_stateless_post_stream_endpoint_and_vercel_entrypoint(self) -> None:
-        from main import app as root_app
+        from pathlib import Path
 
-        self.assertIs(root_app, app)
+        pyproject = Path(__file__).resolve().parent.parent / "pyproject.toml"
+        self.assertIn('entrypoint = "backend.main:app"', pyproject.read_text(encoding="utf-8"))
         demos = self.client.get("/api/demos").json()["demos"]
         with self.client.stream(
             "POST",
