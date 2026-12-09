@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TaskPilot — Autonomous Multi-Agent AI Workspace</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" aria-hidden="true">TP</div>
+      <div>
+        <h1>TaskPilot</h1>
+        <p class="subtitle">Autonomous Multi-Agent Executor · Plan → Act → Observe → Reflect → Re-plan</p>
+      </div>
+    </div>
+
+    <div class="topbar-status">
+      <span id="apiModeBadge" class="pill pill-muted">Checking API...</span>
+      <span id="phaseBadge" class="pill pill-idle">Idle</span>
+      <span id="stepCounter" class="pill pill-counter">Step 0 / 10</span>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- LEFT: Goal Input + Example Goals -->
+    <section class="panel panel-left" aria-label="Goal Input and Demo Goals">
+      <div class="panel-header">
+        <h2>1. Mission Goal</h2>
+        <span class="badge-subtle">Planner · Executor · Critic</span>
+      </div>
+
+      <div class="panel-body">
+        <label for="goalInput" class="field-label">What should TaskPilot accomplish end-to-end?</label>
+        <textarea
+          id="goalInput"
+          rows="4"
+          placeholder="e.g., Plan and prepare my 3-day Goa trip under ₹15,000..."
+        ></textarea>
+
+        <div class="controls-grid">
+          <div class="control-item">
+            <label for="maxStepsInput" class="field-label">Max Steps</label>
+            <select id="maxStepsInput">
+              <option value="10" selected>10 steps</option>
+              <option value="8">8 steps</option>
+              <option value="6">6 steps</option>
+            </select>
+          </div>
+          <div class="control-item">
+            <label class="field-label">Execution Mode</label>
+            <label class="toggle-row" for="demoModeToggle">
+              <input type="checkbox" id="demoModeToggle" />
+              <span>Demo Mode (Offline Sim)</span>
+            </label>
+          </div>
+        </div>
+
+        <details class="api-key-box">
+          <summary>Gemini API Key (.env or Session Override)</summary>
+          <p id="envStatusText" class="hint-text">Checking .env configuration...</p>
+          <input
+            type="password"
+            id="sessionApiKey"
+            placeholder="Optional session GEMINI_API_KEY override"
+            autocomplete="off"
+          />
+        </details>
+
+        <div class="action-row">
+          <button id="runBtn" class="btn btn-primary">
+            <span class="btn-dot"></span> Launch TaskPilot
+          </button>
+          <button id="stopBtn" class="btn btn-danger" disabled>Stop</button>
+        </div>
+
+        <div class="section-divider">
+          <span>Reliable Demo Goals</span>
+        </div>
+
+        <div id="demoCards" class="demo-list">
+          <!-- Populated from /api/demos -->
+        </div>
+
+        <div class="section-divider">
+          <span>Active Toolbelt</span>
+        </div>
+        <div class="tool-chips">
+          <span class="tool-chip">Web Search</span>
+          <span class="tool-chip">Calculator & Budget</span>
+          <span class="tool-chip">Date / Time</span>
+          <span class="tool-chip">Markdown Writer</span>
+          <span class="tool-chip">Email & .ics Drafts</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- CENTER: Live Step-by-Step Timeline -->
+    <section class="panel panel-center" aria-label="Live Execution Timeline">
+      <div class="panel-header">
+        <h2>2. Live Agent Timeline</h2>
+        <div class="agent-legend">
+          <span class="dot-legend dot-planner">Planner</span>
+          <span class="dot-legend dot-executor">Executor</span>
+          <span class="dot-legend dot-critic">Critic</span>
+        </div>
+      </div>
+
+      <div id="timelineContainer" class="panel-body timeline-scroll">
+        <div class="empty-state" id="timelineEmpty">
+          <div class="empty-icon">⚡</div>
+          <h3>Ready for Autonomous Execution</h3>
+          <p>
+            Pick a demo goal on the left or enter your own. Watch the Planner, Executor, and Critic
+            stream thoughts, real tool calls, observations, reflections, and live re-plans here.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- RIGHT: Final Deliverable + Download -->
+    <section class="panel panel-right" aria-label="Final Deliverable and Drafts">
+      <div class="panel-header">
+        <h2>3. Final Deliverable</h2>
+        <div class="deliverable-actions">
+          <button id="copyMdBtn" class="btn btn-ghost btn-sm" disabled>Copy MD</button>
+          <a id="downloadMdBtn" class="btn btn-accent btn-sm disabled" href="#" download>
+            Download .md
+          </a>
+        </div>
+      </div>
+
+      <div id="deliverableContainer" class="panel-body deliverable-scroll">
+        <div id="criticSummarySlot"></div>
+
+        <div id="deliverableEmpty" class="empty-state">
+          <div class="empty-icon">📄</div>
+          <h3>Deliverable Appears Here</h3>
+          <p>
+            Once the Executor saves the Markdown report and Critic approves it, you can inspect
+            the formatted output, download the <code>.md</code> file, and grab email/calendar drafts.
+          </p>
+        </div>
+
+        <article id="markdownPreview" class="markdown-body hidden"></article>
+
+        <div id="draftsSection" class="drafts-section hidden">
+          <h3>Generated Drafts (Email & Calendar)</h3>
+          <div id="draftsList" class="drafts-list"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
