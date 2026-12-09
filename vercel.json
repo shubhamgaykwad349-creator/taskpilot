@@ -2,7 +2,9 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
     "backend/main.py": {
-      "maxDuration": 60
+      "maxDuration": 60,
+      "includeFiles": "frontend/**",
+      "excludeFiles": "{tests/**,*.mp4,outputs/**}"
     }
   }
 }
