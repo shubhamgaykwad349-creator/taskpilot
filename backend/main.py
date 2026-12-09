@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -98,36 +98,35 @@ def _format_sse(event_name: str, data: dict[str, Any]) -> str:
     return f"event: {event_name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
-@app.get("/api/runs/{run_id}/stream")
-async def stream_run(run_id: str) -> StreamingResponse:
-    run = RUNS.get(run_id)
-    if not run:
-        raise HTTPException(status_code=404, detail="Run not found.")
-
+def _build_sse_stream(
+    run_id: str,
+    goal: str,
+    max_steps: int,
+    demo_mode: bool,
+    api_key: str | None,
+    stop_flag: dict[str, bool],
+    events_log: list[tuple[str, dict[str, Any]]] | None = None,
+    request: Request | None = None,
+) -> StreamingResponse:
     async def event_generator() -> AsyncIterator[str]:
-        if run.started:
-            for ev_name, ev_data in run.events:
-                yield _format_sse(ev_name, ev_data)
-            return
-
-        run.started = True
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
 
         def emit(event_name: str, data: dict[str, Any]) -> None:
-            run.events.append((event_name, data))
+            if events_log is not None:
+                events_log.append((event_name, data))
             loop.call_soon_threadsafe(queue.put_nowait, (event_name, data))
 
         def worker() -> None:
             try:
                 run_taskpilot(
-                    goal=run.goal,
-                    run_id=run.run_id,
+                    goal=goal,
+                    run_id=run_id,
                     emit=emit,
-                    max_steps=run.max_steps,
-                    demo_mode=run.demo_mode,
-                    api_key_override=run.api_key,
-                    stop_check=lambda: run.stopped,
+                    max_steps=max_steps,
+                    demo_mode=demo_mode,
+                    api_key_override=api_key,
+                    stop_check=lambda: stop_flag["stopped"],
                 )
             except MissingApiKeyError as exc:
                 emit("error", {"code": "MISSING_API_KEY", "message": str(exc)})
@@ -142,6 +141,9 @@ async def stream_run(run_id: str) -> StreamingResponse:
 
         try:
             while True:
+                if request is not None and await request.is_disconnected():
+                    stop_flag["stopped"] = True
+                    break
                 try:
                     item = await asyncio.wait_for(queue.get(), timeout=15.0)
                 except asyncio.TimeoutError:
@@ -153,7 +155,7 @@ async def stream_run(run_id: str) -> StreamingResponse:
                 yield _format_sse(ev_name, ev_data)
         finally:
             if not task.done():
-                run.stopped = True
+                stop_flag["stopped"] = True
 
     return StreamingResponse(
         event_generator(),
@@ -163,6 +165,56 @@ async def stream_run(run_id: str) -> StreamingResponse:
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
         },
+    )
+
+
+@app.post("/api/stream")
+async def stream_direct(payload: CreateRunRequest, request: Request) -> StreamingResponse:
+    """Stateless single-request SSE endpoint (Vercel serverless compatible)."""
+    goal = payload.goal.strip()
+    if len(goal) < 3:
+        raise HTTPException(status_code=400, detail="Please enter a clear goal (at least 3 characters).")
+    run_id = uuid.uuid4().hex[:12]
+    stop_flag = {"stopped": False}
+    return _build_sse_stream(
+        run_id=run_id,
+        goal=goal,
+        max_steps=min(payload.max_steps, 10),
+        demo_mode=payload.demo_mode,
+        api_key=payload.api_key.strip() if payload.api_key else None,
+        stop_flag=stop_flag,
+        request=request,
+    )
+
+
+@app.get("/api/runs/{run_id}/stream")
+async def stream_run(run_id: str, request: Request) -> StreamingResponse:
+    run = RUNS.get(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found.")
+
+    if run.started:
+        async def replay_generator() -> AsyncIterator[str]:
+            for ev_name, ev_data in run.events:
+                yield _format_sse(ev_name, ev_data)
+
+        return StreamingResponse(
+            replay_generator(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+        )
+
+    run.started = True
+    stop_flag = {"stopped": run.stopped}
+    return _build_sse_stream(
+        run_id=run.run_id,
+        goal=run.goal,
+        max_steps=run.max_steps,
+        demo_mode=run.demo_mode,
+        api_key=run.api_key,
+        stop_flag=stop_flag,
+        events_log=run.events,
+        request=request,
     )
 
 

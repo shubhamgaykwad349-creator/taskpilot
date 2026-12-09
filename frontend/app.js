@@ -1,8 +1,9 @@
 const state = {
-  runId: null,
-  eventSource: null,
+  abortController: null,
   running: false,
   markdownRaw: "",
+  markdownBlobUrl: null,
+  draftBlobUrls: [],
   stepCards: {},
   geminiConfigured: false,
 };
@@ -176,13 +177,20 @@ function setRunningUI(isRunning) {
   state.running = isRunning;
   els.runBtn.disabled = isRunning;
   els.stopBtn.disabled = !isRunning;
-  if (!isRunning && state.eventSource) {
-    state.eventSource.close();
-    state.eventSource = null;
+  if (!isRunning) {
+    state.abortController = null;
   }
 }
 
 function resetWorkspace() {
+  if (state.markdownBlobUrl) {
+    URL.revokeObjectURL(state.markdownBlobUrl);
+    state.markdownBlobUrl = null;
+  }
+  for (const url of state.draftBlobUrls) {
+    URL.revokeObjectURL(url);
+  }
+  state.draftBlobUrls = [];
   state.stepCards = {};
   state.markdownRaw = "";
   els.timelineContainer.innerHTML = "";
@@ -325,7 +333,13 @@ function renderDeliverable(data) {
   els.deliverableEmpty.classList.add("hidden");
   els.markdownPreview.classList.remove("hidden");
   els.markdownPreview.innerHTML = renderMarkdown(state.markdownRaw);
-  if (data.download_url) {
+  if (state.markdownRaw) {
+    if (state.markdownBlobUrl) URL.revokeObjectURL(state.markdownBlobUrl);
+    state.markdownBlobUrl = URL.createObjectURL(new Blob([state.markdownRaw], { type: "text/markdown;charset=utf-8" }));
+    els.downloadMdBtn.href = state.markdownBlobUrl;
+    els.downloadMdBtn.setAttribute("download", data.filename || "deliverable.md");
+    els.downloadMdBtn.classList.remove("disabled");
+  } else if (data.download_url) {
     els.downloadMdBtn.href = data.download_url;
     els.downloadMdBtn.setAttribute("download", data.filename || "deliverable.md");
     els.downloadMdBtn.classList.remove("disabled");
@@ -341,16 +355,110 @@ function renderDraft(draft) {
   const meta = draft.kind === "calendar"
     ? `${draft.start_datetime || ""} → ${draft.end_datetime || ""} · ${draft.location || ""}`
     : `To: ${draft.to || ""}`;
+  let downloadHref = draft.download_url || "#";
+  if (draft.file_content) {
+    const mime = draft.kind === "calendar" ? "text/calendar;charset=utf-8" : "message/rfc822;charset=utf-8";
+    downloadHref = URL.createObjectURL(new Blob([draft.file_content], { type: mime }));
+    state.draftBlobUrls.push(downloadHref);
+  }
   card.innerHTML = `
     <div class="draft-card-head">
       <span class="demo-badge">${escapeHtml(kindLabel)}</span>
-      <a class="btn btn-ghost btn-sm" href="${escapeHtml(draft.download_url || "#")}" download="${escapeHtml(draft.filename || "draft")}">Download</a>
+      <a class="btn btn-ghost btn-sm" href="${escapeHtml(downloadHref)}" download="${escapeHtml(draft.filename || "draft")}">Download</a>
     </div>
     <div><strong>${escapeHtml(draft.subject || "")}</strong></div>
     <div class="draft-meta">${escapeHtml(meta)}</div>
     <div class="draft-body">${escapeHtml(draft.body || "")}</div>
   `;
   els.draftsList.appendChild(card);
+}
+
+function handleSSEEvent(eventName, d) {
+  if (eventName === "status") {
+    els.phaseBadge.textContent = d.phase || "Running";
+    els.phaseBadge.className = "pill pill-running";
+    if (d.mode === "demo") {
+      els.apiModeBadge.textContent = "Demo Mode Active";
+      els.apiModeBadge.className = "pill pill-demo";
+    } else if (d.mode && d.mode.startsWith("gemini:")) {
+      els.apiModeBadge.textContent = `Gemini Live (${d.mode.slice(7)})`;
+      els.apiModeBadge.className = "pill pill-live";
+    }
+    return;
+  }
+  if (eventName === "plan") {
+    renderPlanCard(d);
+    return;
+  }
+  if (eventName === "step_start") {
+    els.stepCounter.textContent = `Step ${d.step} / ${d.max_steps}`;
+    getOrCreateStepCard(d.step);
+    return;
+  }
+  if (eventName === "thought") {
+    const card = getOrCreateStepCard(d.step);
+    appendSubblock(card, "Thought", `<div>${escapeHtml(d.thought)}</div>`);
+    return;
+  }
+  if (eventName === "tool_call") {
+    const card = getOrCreateStepCard(d.step);
+    appendSubblock(
+      card,
+      `Act · Tool: ${d.tool}`,
+      `<pre class="code-block">${escapeHtml(JSON.stringify(d.args || {}, null, 2))}</pre>`
+    );
+    return;
+  }
+  if (eventName === "observation") {
+    const card = getOrCreateStepCard(d.step);
+    const obs = d.observation || {};
+    const ok = Boolean(obs.ok);
+    const summary = ok ? obs.summary || "Success" : obs.error || "Tool failed";
+    const badge = `<span class="${ok ? "obs-ok" : "obs-fail"}">${ok ? "✓ OK" : "✕ Failed"}</span> — ${escapeHtml(summary)}`;
+    const extra = obs.data ? `<details style="margin-top:4px;"><summary style="cursor:pointer;color:var(--muted);font-size:0.75rem;">Inspect raw observation</summary><pre class="code-block">${escapeHtml(JSON.stringify(obs.data, null, 2))}</pre></details>` : "";
+    appendSubblock(card, "Observe", `<div>${badge}</div>${extra}`);
+    const statusSlot = card.querySelector('[data-slot="step-status"]');
+    if (statusSlot) statusSlot.textContent = ok ? "Observed" : "Tool Error";
+    return;
+  }
+  if (eventName === "reflection") {
+    const card = getOrCreateStepCard(d.step);
+    const ref = d.reflection || {};
+    appendSubblock(card, "Reflect", `<div>${escapeHtml(ref.reflection || "")}</div>`);
+    return;
+  }
+  if (eventName === "adaptation") {
+    renderAdaptationCard(d);
+    return;
+  }
+  if (eventName === "critic") {
+    finalizePendingStepStatuses("Sent to Critic");
+    renderCriticCard(d);
+    return;
+  }
+  if (eventName === "deliverable") {
+    renderDeliverable(d);
+    return;
+  }
+  if (eventName === "draft") {
+    renderDraft(d);
+    return;
+  }
+  if (eventName === "error") {
+    finalizePendingStepStatuses("Stopped");
+    renderErrorCard(d);
+    els.phaseBadge.textContent = "Error";
+    els.phaseBadge.className = "pill pill-error";
+    setRunningUI(false);
+    return;
+  }
+  if (eventName === "done") {
+    finalizePendingStepStatuses("Completed");
+    if (d.deliverable) renderDeliverable(d.deliverable);
+    els.phaseBadge.textContent = d.approved ? "Completed ✓" : "Finished";
+    els.phaseBadge.className = "pill pill-live";
+    setRunningUI(false);
+  }
 }
 
 async function startRun() {
@@ -361,14 +469,17 @@ async function startRun() {
   }
 
   resetWorkspace();
+  const controller = new AbortController();
+  state.abortController = controller;
   setRunningUI(true);
   els.phaseBadge.textContent = "Starting...";
   els.phaseBadge.className = "pill pill-running";
 
   try {
-    const res = await fetch("/api/runs", {
+    const res = await fetch("/api/stream", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
       body: JSON.stringify({
         goal,
         max_steps: Number(els.maxStepsInput.value || 10),
@@ -376,116 +487,63 @@ async function startRun() {
         api_key: els.sessionApiKey.value.trim() || null,
       }),
     });
-    if (!res.ok) {
+    if (!res.ok || !res.body) {
       const errBody = await res.json().catch(() => ({}));
-      throw new Error(errBody.detail || `Failed to start run (${res.status})`);
+      throw new Error(errBody.detail || `Failed to start stream (${res.status})`);
     }
-    const { run_id, stream_url } = await res.json();
-    state.runId = run_id;
 
-    const es = new EventSource(stream_url);
-    state.eventSource = es;
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
 
-    es.addEventListener("status", (e) => {
-      const data = JSON.parse(e.data);
-      els.phaseBadge.textContent = data.phase || "Running";
-      els.phaseBadge.className = "pill pill-running";
-      if (data.mode === "demo") {
-        els.apiModeBadge.textContent = "Demo Mode Active";
-        els.apiModeBadge.className = "pill pill-demo";
-      } else if (data.mode && data.mode.startsWith("gemini:")) {
-        els.apiModeBadge.textContent = `Gemini Live (${data.mode.slice(7)})`;
-        els.apiModeBadge.className = "pill pill-live";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+
+      let sepIdx;
+      while ((sepIdx = buffer.indexOf("\n\n")) !== -1) {
+        const frame = buffer.slice(0, sepIdx);
+        buffer = buffer.slice(sepIdx + 2);
+        if (!frame.trim() || frame.startsWith(":")) continue;
+
+        let eventName = "message";
+        const dataLines = [];
+        for (const line of frame.split("\n")) {
+          if (line.startsWith("event:")) {
+            eventName = line.slice(6).trim();
+          } else if (line.startsWith("data:")) {
+            dataLines.push(line.slice(5).trim());
+          }
+        }
+        if (dataLines.length > 0) {
+          const payload = JSON.parse(dataLines.join("\n"));
+          handleSSEEvent(eventName, payload);
+        }
       }
-    });
-
-    es.addEventListener("plan", (e) => renderPlanCard(JSON.parse(e.data)));
-
-    es.addEventListener("step_start", (e) => {
-      const d = JSON.parse(e.data);
-      els.stepCounter.textContent = `Step ${d.step} / ${d.max_steps}`;
-      getOrCreateStepCard(d.step);
-    });
-
-    es.addEventListener("thought", (e) => {
-      const d = JSON.parse(e.data);
-      const card = getOrCreateStepCard(d.step);
-      appendSubblock(card, "Thought", `<div>${escapeHtml(d.thought)}</div>`);
-    });
-
-    es.addEventListener("tool_call", (e) => {
-      const d = JSON.parse(e.data);
-      const card = getOrCreateStepCard(d.step);
-      appendSubblock(
-        card,
-        `Act · Tool: ${d.tool}`,
-        `<pre class="code-block">${escapeHtml(JSON.stringify(d.args || {}, null, 2))}</pre>`
-      );
-    });
-
-    es.addEventListener("observation", (e) => {
-      const d = JSON.parse(e.data);
-      const card = getOrCreateStepCard(d.step);
-      const obs = d.observation || {};
-      const ok = Boolean(obs.ok);
-      const summary = ok ? obs.summary || "Success" : obs.error || "Tool failed";
-      const badge = `<span class="${ok ? "obs-ok" : "obs-fail"}">${ok ? "✓ OK" : "✕ Failed"}</span> — ${escapeHtml(summary)}`;
-      const extra = obs.data ? `<details style="margin-top:4px;"><summary style="cursor:pointer;color:var(--muted);font-size:0.75rem;">Inspect raw observation</summary><pre class="code-block">${escapeHtml(JSON.stringify(obs.data, null, 2))}</pre></details>` : "";
-      appendSubblock(card, "Observe", `<div>${badge}</div>${extra}`);
-      const statusSlot = card.querySelector('[data-slot="step-status"]');
-      if (statusSlot) statusSlot.textContent = ok ? "Observed" : "Tool Error";
-    });
-
-    es.addEventListener("reflection", (e) => {
-      const d = JSON.parse(e.data);
-      const card = getOrCreateStepCard(d.step);
-      const ref = d.reflection || {};
-      appendSubblock(card, "Reflect", `<div>${escapeHtml(ref.reflection || "")}</div>`);
-    });
-
-    es.addEventListener("adaptation", (e) => renderAdaptationCard(JSON.parse(e.data)));
-    es.addEventListener("critic", (e) => {
-      finalizePendingStepStatuses("Sent to Critic");
-      renderCriticCard(JSON.parse(e.data));
-    });
-    es.addEventListener("deliverable", (e) => renderDeliverable(JSON.parse(e.data)));
-    es.addEventListener("draft", (e) => renderDraft(JSON.parse(e.data)));
-
-    es.addEventListener("error", (e) => {
-      finalizePendingStepStatuses("Stopped");
-      if (e.data) {
-        const d = JSON.parse(e.data);
-        renderErrorCard(d);
-        els.phaseBadge.textContent = "Error";
-        els.phaseBadge.className = "pill pill-error";
-      }
-      setRunningUI(false);
-    });
-
-    es.addEventListener("done", (e) => {
-      finalizePendingStepStatuses("Completed");
-      const d = JSON.parse(e.data);
-      if (d.deliverable) renderDeliverable(d.deliverable);
-      els.phaseBadge.textContent = d.approved ? "Completed ✓" : "Finished";
-      els.phaseBadge.className = "pill pill-live";
-      setRunningUI(false);
-    });
+    }
   } catch (err) {
-    renderErrorCard({ message: err.message });
-    els.phaseBadge.textContent = "Failed";
-    els.phaseBadge.className = "pill pill-error";
+    if (err.name === "AbortError") {
+      finalizePendingStepStatuses("Stopped");
+      els.phaseBadge.textContent = "Stopped";
+      els.phaseBadge.className = "pill pill-error";
+    } else {
+      finalizePendingStepStatuses("Failed");
+      renderErrorCard({ message: err.message });
+      els.phaseBadge.textContent = "Failed";
+      els.phaseBadge.className = "pill pill-error";
+    }
+  } finally {
     setRunningUI(false);
   }
 }
 
 els.runBtn.addEventListener("click", startRun);
 
-els.stopBtn.addEventListener("click", async () => {
-  if (!state.runId) return;
-  await fetch(`/api/runs/${state.runId}/stop`, { method: "POST" }).catch(() => {});
-  els.phaseBadge.textContent = "Stopped";
-  els.phaseBadge.className = "pill pill-error";
-  setRunningUI(false);
+els.stopBtn.addEventListener("click", () => {
+  if (state.abortController) {
+    state.abortController.abort();
+  }
 });
 
 els.copyMdBtn.addEventListener("click", async () => {

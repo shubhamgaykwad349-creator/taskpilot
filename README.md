@@ -87,3 +87,14 @@ Open **http://127.0.0.1:8000** in your browser.
 ```powershell
 python -m unittest discover -s tests -v
 ```
+
+## Deploy to Vercel (GitHub → Vercel)
+
+TaskPilot is configured for **single-repo, zero-config Vercel deployment** via `main.py` and `vercel.json`:
+
+1. Push the repository to GitHub (`.gitignore` excludes `.env`, `.venv`, and `outputs/`).
+2. In Vercel, click **Add New Project** → import your GitHub repository (leave Framework Preset / Root Directory as defaults).
+3. *(Optional)* In Vercel **Project Settings → Environment Variables**, add:
+   - `GEMINI_API_KEY`: your Gemini API key (if omitted, users can still use **Demo Mode** or provide a session key in the UI)
+   - `GEMINI_MODEL`: `gemini-3.5-flash-lite` (default)
+4. Click **Deploy** — Vercel serves the frontend and stateless FastAPI SSE backend (`POST /api/stream`) under a single live URL, with `/tmp` used automatically for temporary file writes and client-side Blob downloads for `.md`, `.ics`, and `.eml` deliverables.

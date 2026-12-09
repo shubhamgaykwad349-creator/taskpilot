@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from typing import Any
 
 from google import genai
@@ -60,29 +61,35 @@ class GeminiLLM:
         self.client = genai.Client(api_key=self.api_key)
 
     def generate_json(self, system_prompt: str, user_prompt: str, temperature: float = 0.2) -> dict[str, Any]:
-        try:
-            response = self.client.models.generate_content(
-                model=self.model,
-                contents=user_prompt,
-                config=types.GenerateContentConfig(
-                    system_instruction=system_prompt,
-                    temperature=temperature,
-                    response_mime_type="application/json",
-                ),
-            )
-            text = getattr(response, "text", None) or ""
-            return _extract_json(text)
-        except MissingApiKeyError:
-            raise
-        except LLMError:
-            raise
-        except Exception as exc:
-            msg = str(exc)
-            if "API_KEY_INVALID" in msg or "401" in msg or "403" in msg:
-                raise LLMError(f"Gemini authentication failed. Check GEMINI_API_KEY in .env ({exc}).") from exc
-            if "429" in msg or "RESOURCE_EXHAUSTED" in msg or "quota" in msg.lower():
-                raise LLMError(f"Gemini quota or rate limit exceeded ({exc}).") from exc
-            raise LLMError(f"Gemini API request failed: {exc}") from exc
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            try:
+                response = self.client.models.generate_content(
+                    model=self.model,
+                    contents=user_prompt,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_prompt,
+                        temperature=temperature,
+                        response_mime_type="application/json",
+                    ),
+                )
+                text = getattr(response, "text", None) or ""
+                return _extract_json(text)
+            except (MissingApiKeyError, LLMError):
+                raise
+            except Exception as exc:
+                last_exc = exc
+                msg = str(exc)
+                if "API_KEY_INVALID" in msg or "401" in msg or "403" in msg:
+                    raise LLMError(f"Gemini authentication failed. Check GEMINI_API_KEY in .env ({exc}).") from exc
+                is_transient = any(code in msg for code in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED"))
+                if is_transient and attempt < 2:
+                    time.sleep(1.5 * (attempt + 1))
+                    continue
+                if "429" in msg or "RESOURCE_EXHAUSTED" in msg or "quota" in msg.lower():
+                    raise LLMError(f"Gemini quota or rate limit exceeded ({exc}).") from exc
+                raise LLMError(f"Gemini API request failed: {exc}") from exc
+        raise LLMError(f"Gemini API request failed after retries: {last_exc}")
 
 
 class DemoSimulatorLLM:

@@ -137,6 +137,23 @@ class TestAPIAndSSE(unittest.TestCase):
         self.assertEqual(dl_res.status_code, 200)
         self.assertIn("Goa", dl_res.text)
 
+    def test_stateless_post_stream_endpoint_and_vercel_entrypoint(self) -> None:
+        from main import app as root_app
+
+        self.assertIs(root_app, app)
+        demos = self.client.get("/api/demos").json()["demos"]
+        with self.client.stream(
+            "POST",
+            "/api/stream",
+            json={"goal": demos[0]["goal"], "demo_mode": True, "max_steps": 10},
+        ) as resp:
+            self.assertEqual(resp.status_code, 200)
+            raw_sse = "".join(resp.iter_text())
+        self.assertIn("event: plan", raw_sse)
+        self.assertIn("event: adaptation", raw_sse)
+        self.assertIn("event: critic", raw_sse)
+        self.assertIn("event: done", raw_sse)
+
 
 if __name__ == "__main__":
     unittest.main()

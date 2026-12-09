@@ -477,6 +477,7 @@ def draft_communication(
                 "body": body.strip(),
                 "filename": filename,
                 "download_url": f"/api/files/{quote(filename)}",
+                "file_content": eml_text,
             },
         }
 
@@ -527,6 +528,7 @@ def draft_communication(
             "body": body.strip(),
             "filename": filename,
             "download_url": f"/api/files/{quote(filename)}",
+            "file_content": ics_text,
         },
     }
 

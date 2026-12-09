@@ -330,9 +330,11 @@ def _sanitize_obs_for_sse(obs: dict[str, Any]) -> dict[str, Any]:
     """Keep SSE payloads compact while preserving full structured details."""
     copied = dict(obs)
     data = copied.get("data")
-    if isinstance(data, dict) and "markdown" in data and len(str(data["markdown"])) > 600:
+    if isinstance(data, dict):
         d_copy = dict(data)
-        d_copy["markdown_preview"] = str(d_copy.pop("markdown"))[:600] + "..."
+        if "markdown" in d_copy and len(str(d_copy["markdown"])) > 600:
+            d_copy["markdown_preview"] = str(d_copy.pop("markdown"))[:600] + "..."
+        d_copy.pop("file_content", None)
         copied["data"] = d_copy
     return copied
 

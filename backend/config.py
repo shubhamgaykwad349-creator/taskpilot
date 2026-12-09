@@ -3,14 +3,31 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
 
 from dotenv import dotenv_values, load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
-OUTPUTS_DIR = BASE_DIR / "outputs"
-OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _resolve_outputs_dir() -> Path:
+    if os.getenv("VERCEL") or os.getenv("VERCEL_ENV"):
+        path = Path(tempfile.gettempdir()) / "taskpilot_outputs"
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+    local = BASE_DIR / "outputs"
+    try:
+        local.mkdir(parents=True, exist_ok=True)
+        return local
+    except OSError:
+        path = Path(tempfile.gettempdir()) / "taskpilot_outputs"
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+
+OUTPUTS_DIR = _resolve_outputs_dir()
 
 # Load .env from project root (if present)
 load_dotenv(BASE_DIR / ".env", override=False)
